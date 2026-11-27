@@ -64,6 +64,7 @@ gives you a JSON export; *Import Backup* on the Vercel deployment restores it
 | `DB_BLOB_KEY` | `9router/db-data.json` | Blob pathname |
 | `DB_JSON_SYNC_MS` | `5000` | How often warm instances re-check the backend |
 | `INITIAL_PASSWORD` | `123456` | First-login dashboard password |
+| `JWT_SECRET` | auto-derived | Stable secret for dashboard session JWTs (auto-derived from environment on serverless; set explicitly for custom secret) |
 | `DATA_DIR` | `~/.9router` (Vercel: `/tmp/9router`) | Scratch dir (catalog cache, backups) |
 
 ## What works / what doesn't on Vercel
