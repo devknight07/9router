@@ -63,46 +63,29 @@ async function blobClient() {
 }
 
 async function blobRead() {
-  // Hard timeout: a hung Blob fetch must never block DB init (and therefore
-  // the entire server-side render / API response) indefinitely on Vercel.
-  const BLOB_TIMEOUT_MS = parseInt(process.env.DB_BLOB_TIMEOUT_MS || "8000", 10);
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), BLOB_TIMEOUT_MS);
   try {
     const { list } = await blobClient();
-    const listing = await list({ prefix: BLOB_KEY, limit: 5, signal: controller.signal }).catch((e) => {
-      throw new Error(`blob list failed: ${e.message}`);
-    });
+    const listing = await list({ prefix: BLOB_KEY, limit: 5 });
     const hit = (listing.blobs || []).find((b) => b.pathname === BLOB_KEY) || (listing.blobs || [])[0];
     if (!hit) return null;
-    const res = await fetch(hit.url, { cache: "no-store", signal: controller.signal });
+    const res = await fetch(hit.url, { cache: "no-store" });
     if (!res.ok) throw new Error(`blob GET ${res.status}`);
     const text = await res.text();
     if (!text.trim()) return null;
     return JSON.parse(text);
   } catch (e) {
-    const reason = e?.name === "AbortError" ? `timed out after ${BLOB_TIMEOUT_MS}ms` : e.message;
-    console.warn(`[DB][json] blob read failed: ${reason}`);
+    console.warn(`[DB][json] blob read failed: ${e.message}`);
     return null;
-  } finally {
-    clearTimeout(timeoutId);
   }
 }
 
 async function blobWrite(doc) {
-  const BLOB_TIMEOUT_MS = parseInt(process.env.DB_BLOB_TIMEOUT_MS || "8000", 10);
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), BLOB_TIMEOUT_MS);
-  try {
-    const { put } = await blobClient();
-    await put(BLOB_KEY, JSON.stringify(doc), {
-      access: "public",
-      addRandomSuffix: false,
-      allowOverwrite: true,
-    });
-  } finally {
-    clearTimeout(timeoutId);
-  }
+  const { put } = await blobClient();
+  await put(BLOB_KEY, JSON.stringify(doc), {
+    access: "public",
+    addRandomSuffix: false,
+    allowOverwrite: true,
+  });
 }
 
 // ─── Unified store ──────────────────────────────────────────────────────────
