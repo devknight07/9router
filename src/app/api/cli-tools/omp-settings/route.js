@@ -122,11 +122,14 @@ export async function POST(request) {
 
     await fs.writeFile(getOmpModelsYmlPath(), ymlContent, "utf-8");
 
-    // Best-effort update to agent.db if better-sqlite3 or node:sqlite is present
+    // Best-effort update to agent.db if better-sqlite3 is present (optional
+    // native addon — skipped when unavailable, e.g. on serverless).
     try {
       let Database;
       try {
-        const mod = await import("better-sqlite3");
+        // webpackIgnore: keep this optional at runtime; the dependency is not
+        // installed anymore, but honor it if the user adds it locally.
+        const mod = await import(/* webpackIgnore: true */ "better-sqlite3");
         Database = mod.default || mod;
       } catch {
         // fallback ignored

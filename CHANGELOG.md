@@ -1,3 +1,15 @@
+# v0.5.124 (2026-11-27)
+
+## Features
+- **Storage**: replace SQLite with a single JSON document (`~/.9router/db/data.json`). A new in-engine SQL layer (`src/lib/db/adapters/jsonEngine.js`) executes the exact statement set the repos already use, so settings, provider connections, API keys, combos, aliases, pricing, usage stats and request details behave identically — transactions keep rolling back on error, autoincrement ids, UNIQUE constraints and `ON CONFLICT DO UPDATE` semantics included.
+- **Vercel**: make the app deployable on Vercel serverless out of the box. The JSON document persists through Vercel Blob (connected via the project's Storage tab → `BLOB_READ_WRITE_TOKEN`), so dashboard changes survive redeploys; without a Blob store it falls back to the writable scratch dir. `vercel.json` sets `maxDuration: 60` for API routes, the data dir moves to `/tmp` on serverless, and desktop-only services (MITM proxy, cloudflare tunnel watchdog, Tailscale funnel, DNS restore) are skipped when `VERCEL` is set. See the new `VERCEL.md` guide.
+- **Migration**: upgrading an existing installation is transparent — the first boot imports a legacy `data.sqlite` (read through sql.js WASM, no native bindings) and the pre-SQLite `db.json`/`usage.json`/`disabledModels.json`/`request-details.json` files into the JSON store, keeping the old files untouched as backup.
+
+## Fixes
+- **Cursor auto-import**: read the Cursor IDE token database with sql.js (pure WASM) instead of the removed better-sqlite3 native addon; the sqlite3 CLI fallback stays.
+- **Backups**: schema-change safety backups now write a portable `data.json` snapshot (excluding the auto-pruned request log) instead of an ATTACH-ed SQLite file.
+- **CLI**: the postinstall hook stops downloading better-sqlite3 into the runtime dir; it only ensures sql.js WASM (still needed for the legacy SQLite import).
+
 # v0.5.123 (2026-11-22)
 
 ## Features

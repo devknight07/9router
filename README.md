@@ -97,6 +97,14 @@ Claude Code/Codex/OpenClaw/Cursor/Cline Settings:
 
 **That's it!** Start coding with FREE AI models.
 
+**Alternative: deploy to Vercel (serverless):**
+
+9Router stores all data in a single JSON document (no SQLite, no native
+modules). On Vercel that document is persisted through Vercel Blob, so your
+API keys, provider connections and settings **survive every redeploy**. See
+[VERCEL.md](VERCEL.md) for the 2-minute setup (import repo → connect a Blob
+store → done).
+
 **Alternative: run from source (this repository):**
 
 This repository package is private (`9router-app`), so source/Docker execution is the expected local development path.

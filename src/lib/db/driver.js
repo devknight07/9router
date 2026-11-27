@@ -1,72 +1,104 @@
-import { ensureDirs, DATA_FILE } from "./paths.js";
+// JSON document store driver.
+//
+// 9router keeps all of its data (settings, provider connections, API keys,
+// combos, usage, …) in ONE JSON document. The document is executed with the
+// mini SQL engine in ./adapters/jsonEngine.js so every repo keeps writing the
+// same SQL as before — only the storage engine changed:
+//
+//   disk  — DATA_DIR/db/data.json          (local dev, Docker, CLI)
+//   blob  — one JSON file in Vercel Blob   (Vercel serverless, survives redeploys)
+//
+// The backend is picked automatically (blob when BLOB_READ_WRITE_TOKEN is
+// present) and can be forced with DB_JSON_BACKEND=disk|blob. An existing
+// legacy data.sqlite is imported once, so upgrading an old installation
+// loses nothing.
+
+import fs from "node:fs";
+import { DATA_FILE, JSON_DATA_FILE, ensureDirs } from "./paths.js";
 import { stripNullBytes } from "./helpers/nullBytes.js";
 
 // Use global to survive Next.js dev hot-reload (module state resets on reload)
 if (!global._dbAdapter) global._dbAdapter = { instance: null, initPromise: null, logged: false };
 const state = global._dbAdapter;
 
-async function tryBunSqlite() {
-  // Bun runtime only — built-in, no install needed
-  if (!process.versions.bun) return null;
-  try {
-    const { createBunSqliteAdapter } = await import("./adapters/bunSqliteAdapter.js");
-    return await createBunSqliteAdapter(DATA_FILE);
-  } catch (e) {
-    console.warn(`[DB] bun:sqlite unavailable: ${e.message}`);
-    return null;
-  }
-}
+// ─── Legacy SQLite import (one-time) ────────────────────────────────────────
 
-async function tryBetterSqlite() {
-  // Skip on Bun — better-sqlite3 native bindings unsupported
-  if (process.versions.bun) return null;
-  // Skip on Node >= 24: the native addon SIGSEGVs on load there, which is a
-  // process-level crash the try/catch below cannot recover from. node:sqlite covers it.
-  const [nodeMajor] = process.versions.node.split(".").map(Number);
-  if (nodeMajor >= 24) return null;
-  try {
-    const { createBetterSqliteAdapter } = await import("./adapters/betterSqliteAdapter.js");
-    return createBetterSqliteAdapter(DATA_FILE);
-  } catch (e) {
-    console.warn(`[DB] better-sqlite3 unavailable: ${e.message}`);
-    return null;
-  }
-}
-
-async function tryNodeSqlite() {
-  // Built-in since Node 22.5.0 — no install needed. Skip under Bun (no node:sqlite).
-  if (process.versions.bun) return null;
-  const [maj, min] = process.versions.node.split(".").map(Number);
-  if (maj < 22 || (maj === 22 && min < 5)) return null;
-  try {
-    const { createNodeSqliteAdapter } = await import("./adapters/nodeSqliteAdapter.js");
-    return await createNodeSqliteAdapter(DATA_FILE);
-  } catch (e) {
-    console.warn(`[DB] node:sqlite unavailable: ${e.message}`);
-    return null;
-  }
-}
-
-async function trySqlJs() {
+async function importLegacySqlite(buildDoc) {
   try {
     const { createSqlJsAdapter } = await import("./adapters/sqljsAdapter.js");
-    return await createSqlJsAdapter(DATA_FILE);
+    const legacy = await createSqlJsAdapter(DATA_FILE);
+    try {
+      for (const table of Object.keys(buildDoc.tables)) {
+        try {
+          buildDoc.tables[table] = legacy.all(`SELECT * FROM ${table}`);
+        } catch {
+          // Table missing in the legacy file — leave it empty.
+        }
+      }
+    } finally {
+      try { legacy.close(); } catch { /* ignore */ }
+    }
+    console.log(`[DB] Imported legacy data.sqlite → JSON store (${JSON_DATA_FILE})`);
+    return buildDoc;
   } catch (e) {
-    console.warn(`[DB] sql.js unavailable: ${e.message}`);
+    console.warn(`[DB] Legacy data.sqlite import failed (continuing with an empty store): ${e.message}`);
     return null;
   }
+}
+
+// ─── Adapter init ───────────────────────────────────────────────────────────
+
+async function initAdapter() {
+  ensureDirs();
+  const { createJsonAdapter } = await import("./adapters/jsonAdapter.js");
+  let adapter = await createJsonAdapter();
+
+  // Fresh install on an old data folder? Pull the legacy SQLite content in
+  // once so the switch to JSON is invisible to the user.
+  if (!adapter._state.doc) {
+    const { emptyDoc, buildRegistryFromSchema } = await import("./adapters/jsonEngine.js");
+    let doc = emptyDoc(buildRegistryFromSchema());
+    if (fs.existsSync(DATA_FILE)) {
+      doc = (await importLegacySqlite(doc)) || doc;
+    }
+    adapter.importDoc(doc);
+  }
+
+  adapter = withNullByteSafeParams(adapter);
+
+  if (!state.logged) {
+    console.log(`[DB] Driver: ${adapter.driver}`);
+    state.logged = true;
+  }
+
+  const { runMigrationOnce } = await import("./migrate.js");
+  await runMigrationOnce(adapter);
+  await adapter.flush();
+  return adapter;
+}
+
+export async function getAdapter() {
+  if (state.instance) {
+    // Adopt writes from other processes/instances before this operation.
+    await state.instance.sync();
+    return state.instance;
+  }
+  if (!state.initPromise) state.initPromise = initAdapter().then((a) => { state.instance = a; return a; });
+  return state.initPromise;
+}
+
+export function getAdapterSync() {
+  if (!state.instance) throw new Error("[DB] adapter not initialized — await getAdapter() first");
+  return state.instance;
 }
 
 /**
  * Make every bound string NUL-safe, once, for all drivers.
  *
- * SQLite stores TEXT as a NUL-terminated C string, so a bound string with an
- * embedded NUL is rejected by better-sqlite3 ("String contains null byte") and
- * silently truncated by node:sqlite. Values that carry raw bytes — a model id
- * or endpoint from the request, tool output, a diff — can contain one, and the
- * write then either aborts the flush worker or loses the tail without a
- * trace. Sanitising at the binding boundary covers every driver and every
- * column type with a single rule, instead of one call site at a time.
+ * JSON.stringify escapes control characters, so the JSON engine cannot trip
+ * over an embedded NUL — but request payloads, tool output and diffs used to
+ * break the SQLite drivers this engine replaced, and the guard keeps behavior
+ * identical for anything downstream that re-serializes these values.
  *
  * @param {object} adapter
  * @returns {object} adapter with NUL-safe run/get/all
@@ -79,38 +111,4 @@ function withNullByteSafeParams(adapter) {
     get: (sql, params = []) => adapter.get(sql, clean(params)),
     all: (sql, params = []) => adapter.all(sql, clean(params)),
   };
-}
-
-async function initAdapter() {
-  ensureDirs();
-  // Order per runtime:
-  //   Bun:  bun:sqlite → sql.js
-  //   Node: better-sqlite3 → node:sqlite (≥22.5) → sql.js
-  let adapter = await tryBunSqlite();
-  if (!adapter) adapter = await tryBetterSqlite();
-  if (!adapter) adapter = await tryNodeSqlite();
-  if (!adapter) adapter = await trySqlJs();
-  if (!adapter) throw new Error("[DB] No SQLite driver available (bun/better/node/sql.js all failed)");
-
-  adapter = withNullByteSafeParams(adapter);
-
-  if (!state.logged) {
-    console.log(`[DB] Driver: ${adapter.driver} | file: ${DATA_FILE}`);
-    state.logged = true;
-  }
-
-  const { runMigrationOnce } = await import("./migrate.js");
-  await runMigrationOnce(adapter);
-  return adapter;
-}
-
-export async function getAdapter() {
-  if (state.instance) return state.instance;
-  if (!state.initPromise) state.initPromise = initAdapter().then((a) => { state.instance = a; return a; });
-  return state.initPromise;
-}
-
-export function getAdapterSync() {
-  if (!state.instance) throw new Error("[DB] adapter not initialized — await getAdapter() first");
-  return state.instance;
 }

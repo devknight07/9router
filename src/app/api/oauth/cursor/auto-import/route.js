@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { access, constants } from "fs/promises";
+import { access, constants, readFile } from "fs/promises";
 import { homedir } from "os";
 import { join } from "path";
 import { execFile } from "child_process";
@@ -73,28 +73,24 @@ const normalize = (value) => {
 };
 
 /**
- * Extract tokens via better-sqlite3 (bundled dependency).
- * This is the preferred strategy — no external CLI required.
+ * Extract tokens via sql.js (pure-WASM SQLite — no native bindings, works
+ * everywhere including serverless). Preferred strategy — no external CLI needed.
  */
-function extractTokensViaBetterSqlite(dbPath) {
-  // Dynamic require so the route stays importable even if native bindings fail
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const Database = require("better-sqlite3");
-  const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+async function extractTokensViaSqlJs(dbPath) {
+  const initSqlJs = (await import("sql.js")).default;
+  const SQL = await initSqlJs();
+  const db = new SQL.Database(await readFile(dbPath));
 
   const query = (key) => {
-    const row = db.prepare("SELECT value FROM itemTable WHERE key=? LIMIT 1").get(key);
-    return row?.value || null;
-  };
-
-  const normalize = (value) => {
-    if (typeof value !== "string") return value;
+    let value = null;
+    const stmt = db.prepare("SELECT value FROM itemTable WHERE key=? LIMIT 1");
     try {
-      const parsed = JSON.parse(value);
-      return typeof parsed === "string" ? parsed : value;
-    } catch {
-      return value;
+      stmt.bind([key]);
+      if (stmt.step()) value = stmt.getAsObject().value || null;
+    } finally {
+      stmt.free();
     }
+    return value;
   };
 
   let accessToken = null;
@@ -115,7 +111,7 @@ function extractTokensViaBetterSqlite(dbPath) {
 
 /**
  * Extract tokens via sqlite3 CLI.
- * Fallback when better-sqlite3 native bindings are unavailable.
+ * Fallback when the WASM reader cannot open the database.
  */
 async function extractTokensViaCLI(dbPath) {
   const normalize = (raw) => {
@@ -172,7 +168,7 @@ async function extractTokensViaCLI(dbPath) {
 /**
  * GET /api/oauth/cursor/auto-import
  * Auto-detect and extract Cursor tokens from local SQLite database.
- * Strategy: better-sqlite3 → sqlite3 CLI → manual fallback
+ * Strategy: sql.js (WASM) → sqlite3 CLI → manual fallback
  */
 export async function GET() {
   try {
@@ -218,9 +214,9 @@ export async function GET() {
       }
     }
 
-    // Strategy 1: better-sqlite3 (bundled — no external tools required)
+    // Strategy 1: sql.js (pure WASM — no native bindings required)
     try {
-      const tokens = extractTokensViaBetterSqlite(dbPath);
+      const tokens = await extractTokensViaSqlJs(dbPath);
       if (tokens.accessToken && tokens.machineId) {
         return NextResponse.json({
           found: true,

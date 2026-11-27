@@ -81,18 +81,26 @@ export async function readZedSystemId() {
 }
 
 async function queryKvStore(dbPath, key) {
+  // sql.js (pure-WASM SQLite) first — no native bindings, works everywhere.
   try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const Database = require("better-sqlite3");
-    const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+    const initSqlJs = (await import("sql.js")).default;
+    const SQL = await initSqlJs();
+    const db = new SQL.Database(await readFile(dbPath));
     try {
-      const row = db.prepare("SELECT value FROM kv_store WHERE key = ? LIMIT 1").get(key);
-      return row?.value || null;
+      const stmt = db.prepare("SELECT value FROM kv_store WHERE key = ? LIMIT 1");
+      let value = null;
+      try {
+        stmt.bind([key]);
+        if (stmt.step()) value = stmt.getAsObject().value || null;
+      } finally {
+        stmt.free();
+      }
+      return value;
     } finally {
       db.close();
     }
   } catch {
-    // Fall back to sqlite3 CLI when native bindings are unavailable.
+    // Fall back to sqlite3 CLI when the WASM reader cannot open the database.
   }
 
   try {

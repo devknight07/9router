@@ -49,7 +49,17 @@ const g = global.__appSingleton ??= {
   tailscaleAutoResumed: false,
 };
 
+// Desktop-only services (tunnel watchdog, MITM proxy, cloudflared, DNS) cannot
+// run on serverless platforms — skip the whole startup there.
+export function isServerlessRuntime() {
+  return !!process.env.VERCEL || !!process.env.NOW_REGION;
+}
+
 export async function initializeApp() {
+  if (isServerlessRuntime()) {
+    console.log("[InitApp] serverless runtime detected — skipping local services (tunnel/MITM/watchdog)");
+    return;
+  }
   try {
     // Register cleanup + exit-respawn callback immediately so signals and
     // unexpected cloudflared exits are handled even during the deferred window.
@@ -328,6 +338,7 @@ function stopNetworkMonitor() {
 }
 
 export function configureTunnelMonitoring(settings) {
+  if (isServerlessRuntime()) return;
   if (settings?.tunnelEnabled || settings?.tailscaleEnabled) {
     startWatchdog();
     startNetworkMonitor();

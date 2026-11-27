@@ -139,26 +139,17 @@ function isSqlJsWasmValid() {
 function ensureSqliteRuntime({ silent = false } = {}) {
   ensureRuntimeDir();
 
+  // 9Router now stores its data in a JSON document (src/lib/db/adapters/
+  // jsonEngine.js) — better-sqlite3 is no longer used by the app. sql.js is
+  // still required for the one-time legacy data.sqlite → JSON import.
   let sqlJsOk = isSqlJsWasmValid();
   if (!sqlJsOk) {
     sqlJsOk = npmInstall([`sql.js@${SQL_JS_VERSION}`], { silent });
     if (sqlJsOk) sqlJsOk = isSqlJsWasmValid();
   }
 
-  const needBetterSqlite = !hasModule("better-sqlite3") || !isBetterSqliteBinaryValid();
-  if (!needBetterSqlite) {
-    if (!silent) console.log("✅ SQLite engine ready");
-    return { betterSqlite: true, sqlJs: sqlJsOk };
-  }
-
-  // npm injects an implicit `node-gyp rebuild` for any package carrying a
-  // binding.gyp, which would demand build tools even though 13.x already bundles
-  // the binary — skip scripts so the bundled prebuild is used as-is.
-  const ok = npmInstall([`better-sqlite3@${BETTER_SQLITE3_VERSION}`], { optional: true, silent, ignoreScripts: USE_NAPI_BUILD });
-  return {
-    betterSqlite: ok && hasModule("better-sqlite3") && isBetterSqliteBinaryValid(),
-    sqlJs: sqlJsOk,
-  };
+  if (!silent) console.log("✅ Storage engine ready (JSON store)");
+  return { betterSqlite: false, sqlJs: sqlJsOk };
 }
 
 // Inject runtime + bundled node_modules into NODE_PATH so child Node processes

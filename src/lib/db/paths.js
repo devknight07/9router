@@ -3,6 +3,10 @@ import fs from "node:fs";
 import { DATA_DIR } from "@/lib/dataDir.js";
 
 export const DB_DIR = path.join(DATA_DIR, "db");
+// Primary storage: a single JSON document (disk backend).
+export const JSON_DATA_FILE = path.join(DB_DIR, "data.json");
+// Legacy SQLite file — kept only as a one-time import source when upgrading
+// an existing installation to the JSON store.
 export const DATA_FILE = path.join(DB_DIR, "data.sqlite");
 export const BACKUPS_DIR = path.join(DB_DIR, "backups");
 export const LEGACY_FILES = {
